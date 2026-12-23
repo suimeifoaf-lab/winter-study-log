@@ -221,7 +221,7 @@ function login() {
       catch (x) { err.textContent = x.message; err.hidden = false; pin.value = ''; pin.focus(); }
       finally { btn.disabled = false; }
     },
-  }, h('h1', {}, '冬休み学習記録'), h('div', {}, h('label', { for: 'pin' }, '暗証番号（4けた）'), pin), err, btn, h('p', { class: 'sub' }, '暗証番号を忘れたら、先生に聞いてください')));
+  }, h('h1', {}, '冬休み学習記録'), h('div', {}, h('label', { for: 'pin' }, '暗証番号（4けた）'), pin), err, btn));
 }
 async function start() {
   // どちらの画面かはサーバーが決める。学生が教員用の操作を呼んでも拒否される
