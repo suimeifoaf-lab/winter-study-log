@@ -230,9 +230,9 @@ async function start() {
 }
 
 // ── 共通の部品 ──
-/** 並べる予定が全部入る範囲（少なくとも8〜22時）を、偶数時刻で返す */
+/** 並べる予定が全部入る範囲（少なくとも6〜24時）を、偶数時刻で返す */
 function hoursOf(goals) {
-  const a = Math.min(8, ...goals.map((g) => Math.floor(g.from / 60))), b = Math.max(22, ...goals.map((g) => Math.ceil(g.to / 60)));
+  const a = Math.min(6, ...goals.map((g) => Math.floor(g.from / 60))), b = Math.max(24, ...goals.map((g) => Math.ceil(g.to / 60)));
   return [a - (a % 2), b + (b % 2)];
 }
 function axis([a, b]) {
