@@ -79,6 +79,15 @@ a{color:inherit;text-underline-offset:4px}
 .log form button{display:inline-block;width:auto;padding:8px 16px;border-radius:4px;background:var(--raise);text-align:center} .log form button.main{background:var(--ink)} .log form button.text{padding-inline:4px;background:none}
 .log .t{display:block;white-space:nowrap;color:var(--sub)}
 
+/* 学生：今日／これまで の切り替えと、これまでの状況 */
+.tabs{display:flex;gap:24px;margin-block-end:24px;border-block-end:1px solid var(--line)}
+.tabs button{padding:8px 0;border-radius:0;background:none;color:var(--sub)} .tabs button:hover{color:var(--ink)}
+.tabs [aria-current]{color:var(--ink);font-weight:700;box-shadow:inset 0 -3px var(--ink)}
+.total{display:grid;grid-template-columns:repeat(3,1fr);margin-block-start:16px} .total dt{color:var(--sub);font-size:14px;line-height:20px} .total dd{margin:0;font-size:20px;line-height:32px}
+.gauge{height:12px;min-width:4px;border:1px solid var(--edge)}
+.fields{margin-block-start:16px} .fields li+li{margin-block-start:16px} .fields .gauge{margin-block-start:4px}
+.log .gauge{margin-block:6px 4px}
+
 /* 教員 */
 .bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px;margin-block-end:12px}
 .todo{margin-block-end:24px;line-height:28px}
@@ -134,6 +143,7 @@ let KEY = '', TOKEN = '', S = null, showAhead = false, toastTimer;
 const edits = {};     // 書きかけの予定（日付ごと）
 const reviews = {};   // 書きかけの報告（日付ごと）
 const reopened = {};  // 提出済みを直している日
+let view = history.state?.view === 'past' ? 'past' : 'today'; // 学生画面で開いている側
 let boardDay = ''; // 教員画面の時間割に出している日
 
 // 入力値はすべてテキストとして入れる（HTMLとして解釈させない）
@@ -296,18 +306,52 @@ const logList = (days, open) => h('ul', { class: 'log' }, days.map((d) => h('li'
 // ── 学生 ──
 function student() {
   $app.className = 'wrap';
+  if (view === 'past') return pastPage();
   const today = S.days.find((d) => d.date === S.today);
   const open = S.days.filter((d) => d.reviewable && (d.status !== 'done' || reopened[d.date])).reverse();
   const fixable = S.days.find((d) => d.reviewable && d.status === 'done' && !reopened[d.date]);
-  const past = S.days.filter((d) => d.date < S.today).reverse();
-  show(
+  show(tabs(),
     h('div', { class: 'row between' }, h('h1', {}, md(S.today)), h('span', { class: 'sub' }, S.name)),
     open.map(reviewCard),
     fixable && h('div', { class: 'row between', style: 'margin-block-start:16px;flex-wrap:nowrap' }, h('p', { class: 'sub' }, `${md(fixable.date)}の報告は提出済み`),
       h('button', { type: 'button', class: 'text', onclick: () => { reopened[fixable.date] = true; student(); } }, '直す')),
     today ? planCard(today) : h('section', { class: 'sec' }, h('p', {}, S.today < S.start ? `記録は${md(S.start)}から` : '記録の期間は終わりました')),
-    aheadCard(S.days.filter((d) => d.date > S.today)),
-    past.length > 0 && h('section', { class: 'sec' }, h('h2', {}, '過去の履歴'), logList(past, (d) => dayDetail('', d))));
+    aheadCard(S.days.filter((d) => d.date > S.today)));
+}
+function tabs() {
+  const tab = (v, label) => h('button', { type: 'button', 'aria-current': view === v && 'page', onclick: () => {
+    if (view === v) return;
+    view = v; history.pushState({ view }, ''); // スマホの「戻る」で前の側に戻れるようにする
+    student(); scrollTo(0, 0); $app.querySelector('.tabs [aria-current]').focus({ preventScroll: true });
+  } }, label);
+  return h('nav', { class: 'tabs', 'aria-label': '画面の切り替え' }, tab('today', '今日'), tab('past', 'これまで'));
+}
+addEventListener('popstate', (e) => {
+  view = e.state?.view === 'past' ? 'past' : 'today';
+  if (TOKEN && S?.days) { if ($dlg.open) $dlg.close(); student(); }
+});
+/** これまでの状況。合計と分野は、到達率を報告した予定だけで数える（未報告を0%扱いにしない） */
+function pastPage() {
+  const past = S.days.filter((d) => d.date < S.today).reverse();
+  const goals = past.filter((d) => d.status === 'done').flatMap((d) => d.goals).filter((g) => g.rate != null);
+  const sum = (list) => list.reduce((n, g) => n + g.to - g.from, 0);
+  const mean = (list) => Math.round(list.reduce((n, g) => n + g.rate, 0) / list.length);
+  const fields = [...new Set(goals.map((g) => g.field))].map((name) => { const own = goals.filter((g) => g.field === name); return { name, minutes: sum(own), rate: mean(own) }; }).sort((a, b) => b.minutes - a.minutes);
+  const gauge = (x, max) => h('div', { class: 'gauge' + (x.rate == null ? '' : ' paint'), style: `${paint(x)}width:${x.minutes / max * 100}%` });
+  const longest = Math.max(1, ...past.map((d) => d.minutes));
+  const missed = past.filter(isRed).length;
+  show(tabs(),
+    h('div', { class: 'row between' }, h('h1', {}, 'これまでの状況'), h('span', { class: 'sub' }, S.name)),
+    !past.length ? h('p', { style: 'margin-block-start:16px' }, `${md(S.today < S.start ? S.start : S.today)}の報告を出すと、ここに記録が並びます`) : [
+      h('dl', { class: 'total' }, [['報告した時間', hrs(sum(goals))], ['平均の到達率', goals.length ? pct(mean(goals)) : '–'], ['報告した日', `${past.filter((d) => d.status === 'done').length}日`]].map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
+      missed > 0 && h('p', { class: 'red', style: 'margin-block-start:8px' }, `予定か報告を出していない日 ${missed}日`),
+      fields.length > 0 && h('section', { class: 'sec' }, h('h2', {}, '分野ごと'), h('p', { class: 'sub' }, '枠の長さが時間、黄色ができた分'),
+        h('ul', { class: 'fields' }, fields.map((f) => h('li', {}, h('div', { class: 'row between' }, h('span', {}, f.name), h('span', {}, `${hrs(f.minutes)}　${pct(f.rate)}`)), gauge(f, fields[0].minutes))))),
+      h('section', { class: 'sec' }, h('h2', {}, '過去の履歴'), h('ul', { class: 'log' }, past.map((d) => h('li', {}, h('button', { type: 'button', onclick: () => dayDetail('', d) },
+        h('span', {}, md(d.date)),
+        h('span', {}, d.goals.length > 0 && [gauge(d, longest), h('span', { class: 't' }, hrs(d.minutes) + (d.files.length ? `　成果物${d.files.length}` : ''))]),
+        h('span', {}, d.rate != null ? pct(d.rate) : statusText(d))))))),
+    ]);
 }
 
 function reviewCard(d) {
