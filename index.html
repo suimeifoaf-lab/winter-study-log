@@ -89,6 +89,18 @@ a{color:inherit;text-underline-offset:4px}
 .fields{margin-block-start:16px} .fields li+li{margin-block-start:16px} .fields .gauge{margin-block-start:4px}
 .log .gauge{margin-block:6px 4px}
 
+.go{width:100%;margin-block-start:12px}
+.top{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:-24px -20px 0;padding:8px 12px;background:#fff;border-block-end:1px solid var(--line)} .top h1{flex:1;text-align:center;font-size:19px;line-height:28px} .top h1{min-width:125px} .top button{padding:8px 12px;white-space:nowrap}
+.vday{position:relative;margin-block:8px 88px}
+.hour{position:absolute;inset-inline:0;display:flex;height:44px;padding:0;border-radius:0;border-block-start:1px solid var(--line);background:none;color:var(--sub);font-size:13px;line-height:20px} .hour:disabled{opacity:1}
+.bk{display:flex;align-items:flex-start;position:absolute;inset-inline:52px 0;min-height:0;padding:2px 12px;border:1px solid var(--edge);border-radius:2px;background:#fff;text-align:start;overflow:hidden;font-size:14px;line-height:20px} .bk:hover{background:#fff} .bk[aria-expanded=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.save,.sheet{position:fixed;inset:auto 0 0;z-index:4;background:#fff;border-block-start:1px solid var(--line);padding:12px 20px max(12px,env(safe-area-inset-bottom))} .save>div,.sheet>div{max-width:480px;margin-inline:auto} .save>div{display:flex;gap:8px} .save .main{flex:1}
+.sheet{max-height:62vh;overflow:auto;overscroll-behavior:contain;border-block-start:2px solid var(--ink);box-shadow:0 -8px 24px rgb(0 0 0/.12)} .sheet:focus{outline:0}
+.span{display:grid;grid-template-columns:auto 48px 88px 48px;justify-content:start;align-items:center;gap:4px 8px;margin-block-end:8px} .span>span:not(.sub){text-align:center;font-size:22px} .span button{padding:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px} .chips button{padding:8px 11px;font-size:15px} .chips [aria-pressed=true]{background:var(--ink);color:#fff}
+.sheet details{margin-block:4px 8px} .sheet summary{padding-block:10px;color:var(--sub);font-size:14px;cursor:pointer}
+.wrap:has(.save,.sheet)~#toast{bottom:88px}
+
 /* 教員 */
 .bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px;margin-block-end:12px}
 .todo{margin-block-end:24px;line-height:28px}
@@ -145,8 +157,9 @@ const edits = {};     // 書きかけの予定（日付ごと）
 const reviews = {};   // 書きかけの報告（日付ごと）
 let stale = false, offline = false; // 端末に残した前回の内容を出している間。最新が届くまで入力させない
 const sending = {};   // 成果物を送っている最中の日
-const reopened = {};  // 提出済みを直している日
-let view = history.state?.view === 'past' ? 'past' : 'today'; // 学生画面で開いている側
+// 学生画面で開いているページ。today（ホーム）→ report / plan → 予定1つの入力（item）。day は対象の日
+let view = history.state?.view || 'today', day = history.state?.day || '', item = null;
+const DAY_TARGET = 8 * 60; // 1日の目標勉強時間（分）。足りない予定には警告を出す
 let boardDay = ''; // 教員画面の時間割に出している日
 
 // 入力値はすべてテキストとして入れる（HTMLとして解釈させない）
@@ -248,7 +261,7 @@ function showLast() {
 }
 function fresh(data) {
   S = data; stale = false;
-  for (const box of [edits, reviews, reopened]) for (const k in box) delete box[k]; // 前回の内容から作った入力欄を捨て、最新に合わせて作り直す
+  for (const box of [edits, reviews]) for (const k in box) delete box[k]; // 前回の内容から作った入力欄を捨て、最新に合わせて作り直す
   const back = restore();
   student();
   if (back) toast('書きかけの内容を戻しました。まだ保存・提出はしていません。');
@@ -341,12 +354,14 @@ const logList = (days, open) => h('ul', { class: 'log' }, days.map((d) => h('li'
 // ── 学生 ──
 /** 書きかけを端末に残す（読み直しや、カメラから戻ったときに消えないように）。base は書き始めたときの保存状態 */
 const filled = (list) => list.filter((g) => g.start || g.end || g.field || g.goal);
+const plain = (list) => JSON.stringify(list.map((g) => [g.start, g.end, g.field, g.goal]).sort());
+const dirty = (d) => !!edits[d.date] && plain(edits[d.date]) !== plain(d.goals);
 const reviewOf = (d) => ({ rates: Object.fromEntries(d.goals.filter((g) => g.rate != null).map((g) => [g.id, g.rate])), note: d.note });
 const same = (a, b) => JSON.stringify([Object.entries(a.rates).sort(), a.note]) === JSON.stringify([Object.entries(b.rates).sort(), b.note]);
 function keep() {
   if (!S?.days) return;
   const day = (date) => S.days.find((d) => d.date === date), out = { edits: {}, reviews: {} };
-  for (const [date, list] of Object.entries(edits)) if (day(date) && filled(list).length) out.edits[date] = { base: day(date).plannedAt, list };
+  for (const [date, list] of Object.entries(edits)) if (day(date) && filled(list).length && dirty(day(date))) out.edits[date] = { base: day(date).plannedAt, list };
   for (const [date, v] of Object.entries(reviews)) if (day(date) && !same(v, reviewOf(day(date)))) out.reviews[date] = { base: day(date).reviewedAt, v };
   try { Object.keys(out.edits).length || Object.keys(out.reviews).length ? localStorage.setItem('wsl-draft:' + KEY, JSON.stringify(out)) : localStorage.removeItem('wsl-draft:' + KEY); } catch (e) { /* 保存できない端末では残らない */ }
 }
@@ -357,8 +372,8 @@ function restore() {
   if (!saved) return false;
   for (const d of S.days) {
     const e = saved.edits?.[d.date], v = saved.reviews?.[d.date];
-    if (e && e.base === d.plannedAt) { edits[d.date] = e.list; if (d.date >= S.today) n++; }
-    if (v && v.base === d.reviewedAt && d.reviewable) { reviews[d.date] = v.v; if (d.status === 'done') reopened[d.date] = true; n++; }
+    if (e && e.base === d.plannedAt) { edits[d.date] = e.list.filter((g) => g.start && g.end && g.from != null); if (d.date >= S.today) n++; }
+    if (v && v.base === d.reviewedAt && d.reviewable) { reviews[d.date] = v.v; n++; }
   }
   return rollOver() || n > 0;
 }
@@ -367,40 +382,74 @@ function student() {
   if (!stale) { keep(); put('wsl-home:', JSON.stringify(S)); }
   drawStudent();
   if (!stale) return;
-  $app.querySelector('.tabs').append(h('span', { class: offline ? 'sub red' : 'sub', role: 'status', style: 'margin-inline-start:auto;align-self:center' }, offline ? '更新できませんでした' : '更新中'),
+  $app.querySelector('.tabs, .top').append(h('span', { class: offline ? 'sub red' : 'sub', role: 'status', style: 'margin-inline-start:auto;align-self:center' }, offline ? '更新できませんでした' : '更新中'),
     ...(offline ? [h('button', { type: 'button', onclick: () => location.reload() }, '再読み込み')] : []));
   if (view === 'past') return; // 見るだけの画面はそのまま使える
   $app.querySelectorAll('.main').forEach((b) => { b.disabled = true; });
-  [...$app.children].forEach((x) => { if (!x.matches('.tabs')) x.inert = true; });
+  [...$app.children].forEach((x) => { if (!x.matches('.tabs, .top')) x.inert = true; });
 }
 function drawStudent() {
   $app.className = 'wrap';
+  const at = S.days.find((d) => d.date === day);
   if (view === 'past') return pastPage();
+  if (view === 'report' && at?.reviewable) return show(topBar(`${at.status === 'overdue' ? '' : '昨日 '}${md(day)}の報告`), reviewCard(at));
+  if (view === 'plan' && at && day >= S.today) return planPage(at);
+  view = 'today'; item = null; // 日付が変わったなどで開けないページは、ホームに戻す
   const today = S.days.find((d) => d.date === S.today);
-  const open = S.days.filter((d) => d.reviewable && (d.status !== 'done' || reopened[d.date])).reverse();
-  const fixable = S.days.find((d) => d.reviewable && d.status === 'done' && !reopened[d.date]);
+  const waiting = S.days.find((d) => d.reviewable && d.status === 'waiting'), overdue = S.days.filter((d) => d.status === 'overdue').reverse();
+  const fixable = S.days.find((d) => d.reviewable && d.status === 'done');
+  const ahead = S.days.filter((d) => d.date > S.today), shown = showAhead ? ahead : ahead.slice(0, 3);
+  const amount = (d) => `目標${d.goals.length}つ　${hrs(d.minutes)}` + (sending[d.date] ? '　成果物を送っています…' : '');
   show(tabs(),
     h('div', { class: 'row between' }, h('h1', {}, md(S.today)), h('span', { class: 'sub' }, S.name)),
     !S.days.some((d) => d.status === 'done') && h('ol', { class: 'guide' }, h('li', {}, '毎日、その日の目標を入れる（当日のうちは直せます）'), h('li', {}, '翌日、どこまでできたかと成果物（ノートなどの写真かPDF）を報告する')),
-    open.map(reviewCard),
-    fixable && h('div', { class: 'row between', style: 'margin-block-start:16px;flex-wrap:nowrap' }, h('p', { class: 'sub' }, `${md(fixable.date)}の報告は提出済み`),
-      h('button', { type: 'button', class: 'text', onclick: () => { reopened[fixable.date] = true; student(); } }, '直す')),
-    today ? planCard(today) : h('section', { class: 'sec' }, h('p', {}, S.today < S.start ? `記録は${md(S.start)}から。目標は今から入れられます` : open.length ? '目標の入力は終わりました。まだの報告は、上から出せます' : '記録の期間は終わりました')),
+    waiting && h('section', { class: 'sec' }, h('h2', {}, `昨日 ${md(waiting.date)}の報告`), h('p', { class: 'sub' }, amount(waiting)),
+      h('button', { type: 'button', class: 'main go', onclick: () => go('report', waiting.date) }, '報告する')),
+    fixable && h('section', { class: 'sec' }, h('header', { class: 'row between', style: 'margin:0' }, h('h2', {}, `昨日 ${md(fixable.date)}の報告`), h('button', { type: 'button', class: 'text', onclick: () => go('report', fixable.date) }, '直す')), h('p', { class: 'sub' }, '提出済み')),
+    overdue.length > 0 && h('section', { class: 'sec' }, h('h2', { class: 'red' }, 'まだ出していない報告'), h('ul', { class: 'log' }, overdue.map((d) => h('li', {}, h('button', { type: 'button', onclick: () => go('report', d.date) },
+      h('span', {}, md(d.date)), h('span', { class: 'sub' }, amount(d)), h('span', { class: 'do' }, '報告する')))))),
+    today ? todayCard(today) : h('section', { class: 'sec' }, h('p', {}, S.today < S.start ? `記録は${md(S.start)}から。目標は今から入れられます` : waiting || overdue.length ? '目標の入力は終わりました。まだの報告は、上から出せます' : '記録の期間は終わりました')),
     S.today === S.end && h('p', { style: 'margin-block-start:16px' }, `今日が最終日です。今日の分の報告は、明日 ${md(nextDay(S.today))}に出してください`),
-    aheadCard(S.days.filter((d) => d.date > S.today)));
+    ahead.length > 0 && h('section', { class: 'sec' }, h('h2', {}, '先の目標'),
+      h('ul', { class: 'log' }, shown.map((d) => h('li', {}, h('button', { type: 'button', onclick: () => go('plan', d.date) },
+        h('span', {}, md(d.date)), h('span', {}, d.goals.map((g) => [h('span', { class: 't' }, range(g)), h('span', { class: 'pre' }, g.goal)]), d.status === 'rest' && '休み', shortBy(d.goals) && h('span', { class: 'red sub' }, shortBy(d.goals))),
+        h('span', { class: 'do' }, dirty(d) ? '書きかけ' : d.goals.length || d.status === 'rest' ? '直す' : '立てる'))))),
+      ahead.length > shown.length && h('button', { type: 'button', style: 'margin-block-start:12px', onclick: () => { showAhead = true; student(); } }, `${md(ahead.at(-1).date)}まで表示`)));
 }
+function todayCard(d) {
+  const has = d.goals.length > 0;
+  return h('section', { class: 'sec' },
+    h('header', { class: 'row between' }, h('h2', {}, has ? `今日の目標　${hrs(d.minutes)}` : d.status === 'rest' ? '今日は休み' : '今日の目標'),
+      (has || d.status === 'rest') && h('button', { type: 'button', class: 'text', onclick: () => go('plan', d.date) }, dirty(d) ? '書きかけの続き' : has ? '直す' : '予定を入れる')),
+    has ? [shortBy(d.goals) && h('p', { class: 'red', style: 'margin-block-end:12px' }, shortBy(d.goals)), planList(d.goals)]
+      : d.status !== 'rest' && h('button', { type: 'button', class: 'main go', onclick: () => go('plan', d.date) }, dirty(d) ? '書きかけの続きを入れる' : '予定を立てる'));
+}
+// ── ページの行き来。スマホの「戻る」で1つ前に戻れるよう、履歴に積む。depth はホームからの深さ ──
+const depth = () => history.state?.depth || 0;
+function go(v, date) {
+  view = v; day = date || ''; item = null;
+  history.pushState({ view, day, depth: v === 'today' || v === 'past' ? 0 : depth() + 1 }, '');
+  student(); scrollTo(0, 0);
+}
+function goHome() {
+  const n = depth();
+  view = 'today'; item = null; student(); scrollTo(0, 0);
+  if (n) history.go(-n);
+}
+addEventListener('popstate', (e) => {
+  const v = e.state?.view || 'today', d = e.state?.day || '';
+  if (v === view && d === day && !item) return; // 自分で戻したときは描き終わっている
+  view = v; day = d; item = null;
+  if (TOKEN && S?.days) { if ($dlg.open) $dlg.close(); student(); }
+});
 function tabs() {
   const tab = (v, label) => h('button', { type: 'button', 'aria-current': view === v && 'page', onclick: () => {
     if (view === v) return;
-    view = v; history.pushState({ view }, ''); // スマホの「戻る」で前の側に戻れるようにする
-    student(); scrollTo(0, 0); $app.querySelector('.tabs [aria-current]').focus({ preventScroll: true });
+    go(v); $app.querySelector('.tabs [aria-current]').focus({ preventScroll: true });
   } }, label);
   return h('nav', { class: 'tabs', 'aria-label': '画面の切り替え' }, tab('today', '今日'), tab('past', 'これまで'));
 }
-addEventListener('popstate', (e) => {
-  view = e.state?.view === 'past' ? 'past' : 'today';
-  if (TOKEN && S?.days) { if ($dlg.open) $dlg.close(); student(); }
-});
+const topBar = (title, prev, next) => h('div', { class: 'top' }, h('button', { type: 'button', onclick: goHome }, '戻る'), prev, h('h1', { id: 'page-title' }, title), next);
 /** これまでの状況。合計と分野は、到達率を報告した予定だけで数える（未報告を0%扱いにしない） */
 function pastPage() {
   const past = S.days.filter((d) => d.date < S.today).reverse();
@@ -436,19 +485,18 @@ function reviewCard(d) {
       if (confirm(`「${f.name}」を消しますか？`)) busy(e.target, '消しています…', async () => { S = await call('removeFile', { id: f.id }); student(); });
     } }, '消す'))));
   return h('form', {
-    class: 'sec stack', 'aria-labelledby': id, onsubmit: (e) => {
+    class: 'stack', style: 'margin-block-start:20px', 'aria-labelledby': 'page-title', onsubmit: (e) => {
       e.preventDefault();
       if (sending[d.date]) return;
       const ask = [!d.files.length && '成果物がまだありません。', !isYesterday && '提出したあとは、直すことも成果物を足すこともできません。'].filter(Boolean);
       if (ask.length && !confirm(ask.join('\n') + '\nこのまま提出しますか？')) return;
       busy(e.submitter || e.target.querySelector('.main'), '提出しています…', async () => {
         S = await call('saveReview', { date: d.date, rates: r.rates, note: r.note });
-        delete reviews[d.date]; delete reopened[d.date];
-        student(); toast(md(d.date) + 'の報告を提出しました。');
+        delete reviews[d.date];
+        goHome(); toast(md(d.date) + 'の報告を提出しました。');
       });
     },
   },
-  h('header', { class: 'row between' }, h('h2', { id }, isYesterday ? `昨日 ${md(d.date)}の報告` : `${md(d.date)}の報告`), !isYesterday && h('span', { class: 'red' }, 'まだ出していません')),
   planList(d.goals.map((g) => ({ ...g, rate: null })), (g) => h('fieldset', { class: 'ask' }, h('legend', { style: 'position:absolute;clip-path:inset(50%)' }, `「${g.goal}」の到達率`),
     h('div', { class: 'scale' }, S.rates.map((v) => h('label', {}, h('input', { type: 'radio', name: 'r' + g.id, value: v, required: true, checked: r.rates[g.id] === v, onchange: () => { r.rates[g.id] = v; } }), h('span', {}, pct(v))))))),
   h('div', { class: 'stack' }, h('p', { class: 'label' }, '成果物'),
@@ -457,32 +505,6 @@ function reviewCard(d) {
   h('button', { class: 'main', type: 'submit', style: 'width:100%', 'data-send': d.date, disabled: !!sending[d.date] }, sending[d.date] ? SENDING : '報告を提出'));
 }
 
-function planCard(d) {
-  if (edits[d.date] || d.status === 'none') return planForm(d);
-  if (d.status === 'rest') {
-    return h('section', { class: 'sec row between' }, h('h2', {}, '今日は休み'),
-      h('button', { type: 'button', onclick: (e) => busy(e.target, '戻しています', async () => { S = await call('setRest', { date: d.date, rest: false }); student(); }) }, '予定を入れる'));
-  }
-  return h('section', { class: 'sec' },
-    h('header', { class: 'row between' }, h('h2', {}, `今日の目標　${hrs(d.minutes)}`),
-      h('button', { type: 'button', class: 'text', onclick: () => openPlan(d) }, '直す')),
-    planList(d.goals));
-}
-const BLANK = { start: '', end: '', field: '', goal: '' };
-function openPlan(d) {
-  edits[d.date] = d.goals.length ? d.goals.map((g) => ({ ...g })) : [{ ...BLANK }];
-  student(); document.getElementById(`g${d.date}0s`)?.focus();
-}
-/** 先の日の目標。押した日がその場で入力欄になる */
-function aheadCard(days) {
-  if (!days.length) return null;
-  const shown = showAhead ? days : days.slice(0, 3);
-  return h('section', { class: 'sec' }, h('h2', {}, '先の目標'),
-    h('ul', { class: 'log' }, shown.map((d) => h('li', {}, edits[d.date] ? planForm(d) : h('button', { type: 'button', onclick: () => openPlan(d) },
-      h('span', {}, md(d.date)), h('span', {}, d.goals.map((g) => [h('span', { class: 't' }, range(g)), h('span', { class: 'pre' }, g.goal)]), d.status === 'rest' && '休み'),
-      h('span', { class: 'do' }, d.goals.length || d.status === 'rest' ? '直す' : '立てる'))))),
-    days.length > shown.length && h('button', { type: 'button', style: 'margin-block-start:12px', onclick: () => { showAhead = true; student(); } }, `${md(days.at(-1).date)}まで表示`));
-}
 /** 日付が変わったあとの書きかけ。まだ保存していなかった分だけ今日へ移す（今日の予定があれば後ろに足す） */
 function rollOver() {
   const today = S.days.find((d) => d.date === S.today);
@@ -492,58 +514,124 @@ function rollOver() {
     delete edits[date];
     if (!today || !draft.length || S.days.find((d) => d.date === date)?.goals.length) continue;
     const now = (edits[S.today] || today.goals.map((g) => ({ ...g }))).filter((g) => g.start || g.end || g.field || g.goal);
-    edits[S.today] = [...now, ...draft]; moved = true;
+    edits[S.today] = [...now, ...draft].sort((a, b) => a.from - b.from); moved = true;
   }
   return moved;
 }
-function planForm(d) {
-  const isToday = d.date === S.today, has = d.goals.length > 0, day = isToday ? '今日' : md(d.date);
-  const edit = edits[d.date] ||= [{ ...BLANK }];
-  const redraw = (focus) => { student(); if (focus) document.getElementById(focus)?.focus(); };
-  const clear = () => { delete edits[d.date]; };
-  return h('form', {
-    class: isToday ? 'sec stack' : 'ahead stack', 'aria-labelledby': 'plan-h' + d.date, onsubmit: (e) => {
-      e.preventDefault();
-      busy(e.submitter || e.target.querySelector('.main'), '保存しています…', async () => {
-        try { S = await call('savePlan', { date: d.date, goals: edit }); }
-        catch (x) {
-          if (x.code !== 'stale') throw x;
-          S = await call('home');
-          const moved = rollOver(); student(); // 書いた内容は残したまま、新しい日の画面にする
-          throw new Error(moved ? '日付が変わりました。今日の予定としてよければ、もう一度保存してください。' : '日付が変わったため、保存できませんでした。');
-        }
-        clear(); student(); toast(day + 'の予定を保存しました。');
-      });
-    },
-  },
-  h(isToday ? 'h2' : 'h3', { id: 'plan-h' + d.date }, day + 'の目標'),
-  edit.map((g, i) => {
-    const f = (k) => `g${d.date}${i}${k}`, set = (k) => (e) => { g[k] = e.target.value; };
-    const len = h('p', { class: 'sub', role: 'status' });
-    const measure = () => {
-      const m = (t) => +t.slice(0, 2) * 60 + +t.slice(3), a = g.start && m(g.start), b = g.end && m(g.end);
-      if (!g.start || !g.end) { len.textContent = ''; return; }
-      const next = b < a && b <= 300, n = b - a + (next ? 1440 : 0);
-      len.textContent = n > 0 ? `${hrs(n)}${next ? '（翌' + hm(g.end) + 'まで）' : ''}` : '終了は開始より後にしてください';
-    };
-    const time = (k) => (e) => { g[k] = e.target.value; measure(); };
-    measure();
-    return h('fieldset', { class: 'entry stack', 'aria-label': `${i + 1}つ目の予定` },
-      h('div', { class: 'times' }, h('div', {}, h('label', { for: f('s') }, '開始'), h('input', { id: f('s'), type: 'time', required: true, value: g.start, onchange: time('start') })), h('span', {}, '〜'),
-        h('div', {}, h('label', { for: f('e') }, '終了'), h('input', { id: f('e'), type: 'time', required: true, value: g.end, onchange: time('end') }))), len,
-      h('div', {}, h('label', { for: f('f') }, '分野'), (() => {
-        const sel = h('select', { id: f('f'), required: true, onchange: set('field') }, h('option', { value: '' }, '選んでください'), S.fields.map((x) => h('option', { value: x }, x)));
-        sel.value = g.field; return sel;
-      })()),
-      h('div', {}, h('label', { for: f('g') }, '目標　例：第38回午前の電気を解き直す'), h('textarea', { id: f('g'), maxlength: 200, required: true, value: g.goal, oninput: set('goal') })),
-      edit.length > 1 && h('button', { type: 'button', class: 'text', onclick: () => { edit.splice(i, 1); redraw(); } }, 'この予定を消す'));
-  }),
-  edit.length < 10 && h('button', { type: 'button', onclick: () => { edit.push({ start: edit.at(-1).end, end: '', field: '', goal: '' }); redraw(`g${d.date}${edit.length - 1}s`); } }, '予定を足す'),
-  h('div', { class: 'row' }, h('button', { class: 'main', type: 'submit', style: isToday ? 'flex:1' : 'flex:1 0 100%' }, '予定を保存'),
-    d.status === 'none' || d.status === 'future' ? h('button', { type: 'button', onclick: (e) => { if (!filled(edit).length || confirm('入力した目標は消えます。休みにしますか？')) busy(e.target, '保存しています…', async () => { S = await call('setRest', { date: d.date, rest: true }); clear(); student(); }); } }, isToday ? '今日は休み' : '休みにする') : null,
-    d.status !== 'none' && h('button', { type: 'button', onclick: () => { clear(); student(); } }, 'やめる')),
-  d.status === 'rest' && h('button', { type: 'button', class: 'text', onclick: (e) => busy(e.target, '戻しています', async () => { S = await call('setRest', { date: d.date, rest: false }); clear(); student(); }) }, '休みを取り消す'),
-  has && h('button', { type: 'button', class: 'text', onclick: (e) => { if (confirm(`${day}の予定をすべて消しますか？`)) busy(e.target, '消しています', async () => { S = await call('savePlan', { date: d.date, goals: [] }); clear(); student(); }); } }, `${day}の予定をすべて消す`));
+// ── 目標を立てるページ：時間割の空いている所を押すと予定が入り、下の欄で中身を決める ──
+const HOUR = 44; // 1時間の高さ（px）。指で押せる大きさ
+const clock = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const setSpan = (g, from, to) => Object.assign(g, { from, to, start: clock(from), end: clock(to) });
+const span = (n) => [Math.floor(n / 60) && `${Math.floor(n / 60)}時間`, n % 60 && `${n % 60}分`].filter(Boolean).join('');
+const minutesOf = (list) => list.reduce((n, g) => n + g.to - g.from, 0);
+const shortBy = (list) => list.length > 0 && minutesOf(list) < DAY_TARGET && `${span(DAY_TARGET)}まであと${span(DAY_TARGET - minutesOf(list))}`;
+/** 置けるか：開始は0〜24時、終わりは翌5時まで、ほかの予定と重ならない */
+const fits = (list, from, to, me) => from >= 0 && from < 1440 && to > from && to <= 1740 && !list.some((g) => g !== me && from < g.to && g.from < to);
+
+/** スマホのキーボードは画面の下に固定した欄に重なる。隠れた高さだけ持ち上げ、書いている欄を見える所に置く */
+function lift(e) {
+  const box = $app.querySelector('.sheet'), v = window.visualViewport;
+  if (!box || !v) return;
+  const hidden = Math.max(0, document.documentElement.clientHeight - v.height - v.offsetTop), typing = hidden > 100;
+  box.style.bottom = typing ? hidden + 'px' : '';
+  box.style.maxHeight = typing ? v.height - 64 + 'px' : '';
+  const on = document.activeElement;
+  if (typing && e?.type === 'resize' && box.contains(on) && on !== box) box.scrollTop += on.getBoundingClientRect().top - box.getBoundingClientRect().top - 40;
+}
+for (const type of ['resize', 'scroll']) window.visualViewport?.addEventListener(type, lift);
+
+/** 書き終えたら、キーボードに押されてずれた時間割を、書いていた予定の位置へ戻す（iPhoneは自分では戻らない） */
+$app.addEventListener('focusout', (e) => {
+  if (!e.target.matches('.sheet textarea, .sheet input')) return;
+  setTimeout(() => {
+    const b = $app.querySelector('.bk[aria-expanded=true]');
+    if (b && !document.activeElement.matches('textarea, input')) scrollTo(0, b.getBoundingClientRect().top + scrollY - 76);
+  }, 400);
+});
+
+function planPage(d) {
+  const list = edits[d.date] || d.goals, name = d.date === S.today ? '今日' : md(d.date);
+  const edit = () => edits[d.date] ||= d.goals.map((g) => ({ ...g }));
+  const redraw = () => { // 描き直しても、見ていた位置と押していたボタンを保つ
+    const parts = () => [...$app.querySelectorAll('.sheet button,.sheet input,.sheet summary')];
+    const y = scrollY, s = $app.querySelector('.sheet')?.scrollTop || 0, i = parts().indexOf(document.activeElement);
+    student(); scrollTo(0, y);
+    if (i >= 0) parts()[i]?.focus({ preventScroll: true });
+    const sh = $app.querySelector('.sheet'); if (sh) sh.scrollTop = s;
+  };
+  const openItem = (g) => {
+    if (!item) history.pushState({ view, day, depth: depth() + 1 }, ''); // 「戻る」で入力欄だけ閉じられるように
+    item = g; student();
+    const top = $app.querySelector('.vday').getBoundingClientRect().top + scrollY + (g.from / 60 - first) * HOUR;
+    scrollTo(0, top - 76); $app.querySelector('.sheet').focus({ preventScroll: true });
+  };
+  const closeItem = () => { const i = list.indexOf(item); item = null; redraw(); $app.querySelectorAll('.bk')[i]?.focus({ preventScroll: true }); history.back(); };
+  const add = (m) => {
+    if (list.length >= 10) return toast('予定は1日10個までです。', true);
+    for (const len of [60, 30]) for (const from of [m, m + 30]) if (fits(list, from, from + len)) {
+      const g = setSpan({ field: '', goal: '' }, from, from + len);
+      edit().push(g); edits[d.date].sort((a, b) => a.from - b.from);
+      return openItem(g);
+    }
+  };
+  const first = Math.min(6, ...list.map((g) => Math.floor(g.from / 60))), last = Math.max(24, ...list.map((g) => Math.ceil(g.to / 60)));
+  const move = (n) => { const x = S.days[S.days.indexOf(d) + n]; return x && x.date >= S.today ? x : null; };
+  const arrow = (n) => h('button', { type: 'button', 'aria-label': n < 0 ? '前の日' : '次の日', disabled: !move(n), onclick: () => { day = move(n).date; item = null; history.replaceState({ view, day, depth: depth() }, ''); student(); scrollTo(0, 0); } }, n < 0 ? '‹' : '›');
+  const before = S.days.filter((x) => x.date < d.date && x.goals.length).at(-1);
+  const empty = !list.length, open = item && list.includes(item) ? item : (item = null);
+  show(
+    topBar(md(d.date), arrow(-1), arrow(1)),
+    h('div', { class: 'row between', style: 'min-height:48px;margin-block-start:12px' },
+      h('p', { role: 'status' }, empty ? (d.status === 'rest' ? '休み' : '空いている時間を押してください') : `合計 ${span(minutesOf(list))}`, shortBy(list) && h('span', { class: 'red' }, `　${shortBy(list)}`)),
+      empty && before && h('button', { type: 'button', onclick: () => { edits[d.date] = before.goals.map((g) => setSpan({ field: g.field, goal: '' }, g.from, g.to)); student(); } }, `${md(before.date)}と同じ時間で入れる`),
+      d.status === 'rest' && h('button', { type: 'button', class: 'text', onclick: (e) => busy(e.target, '戻しています', async () => { S = await call('setRest', { date: d.date, rest: false }); student(); }) }, '休みを取り消す')),
+    h('div', { class: 'vday', style: `height:${(last - first) * HOUR}px` + (open ? ';margin-block-end:70vh' : '') },
+      Array.from({ length: last - first }, (_, i) => first + i).map((t) => h('button', { type: 'button', class: 'hour', style: `top:${(t - first) * HOUR}px`, disabled: t >= 24, 'aria-label': `${t}時に予定を入れる`, onclick: () => add(t * 60) }, t >= 24 ? `翌${t - 24}時` : `${t}時`)),
+      list.map((g, i) => h('button', { type: 'button', class: 'bk', 'aria-expanded': String(g === open), style: `top:${(g.from / 60 - first) * HOUR}px;height:${Math.max(22, (g.to - g.from) / 60 * HOUR)}px`, onclick: () => openItem(edit()[i]) },
+        h('span', {}, `${range(g)}　${g.field}`, g.to - g.from >= 60 && [h('br'), g.goal])))),
+    open ? sheet(open) : h('div', { class: 'save' }, h('div', {},
+      !d.goals.length && d.status !== 'rest' && h('button', { type: 'button', onclick: (e) => { if (!list.length || confirm('入力した目標は消えます。休みにしますか？')) busy(e.target, '保存しています…', async () => { S = await call('setRest', { date: d.date, rest: true }); delete edits[d.date]; goHome(); toast(`${name}を休みにしました。`); }); } }, '休みにする'),
+      h('button', { type: 'button', class: 'main', disabled: !dirty(d), onclick: save }, '保存'))));
+  lift();
+
+  function save(e) {
+    const bad = list.find((g) => !g.field || !g.goal.trim());
+    if (bad) { openItem(edit()[list.indexOf(bad)]); return toast(`${hm(bad.start)}の予定に、${[!bad.field && '分野', !bad.goal.trim() && '目標'].filter(Boolean).join('と')}を入れてください。`, true); }
+    if (empty && !confirm(`${name}の予定をすべて消しますか？`)) return;
+    if (shortBy(list) && !confirm(`1日の目標${span(DAY_TARGET)}に、${span(DAY_TARGET - minutesOf(list))}足りません。\nこのまま保存しますか？`)) return;
+    busy(e.target, '保存しています…', async () => {
+      try { S = await call('savePlan', { date: d.date, goals: list }); }
+      catch (x) {
+        if (x.code !== 'stale') throw x;
+        S = await call('home');
+        const moved = rollOver(); // 書いた内容は残したまま、新しい日の画面にする
+        if (moved) { day = S.today; history.replaceState({ view, day, depth: depth() }, ''); student(); } else goHome();
+        throw new Error(moved ? '日付が変わりました。今日の予定としてよければ、もう一度保存してください。' : '日付が変わったため、保存できませんでした。');
+      }
+      delete edits[d.date]; goHome(); toast(name + 'の予定を保存しました。');
+    });
+  }
+  /** 予定1つの中身。時刻は30分ずつ動かすか長さを選ぶ。細かい時刻だけは直接入れる */
+  function sheet(g) {
+    const to = (from, end) => () => { setSpan(g, from, end); edits[d.date].sort((a, b) => a.from - b.from); redraw(); };
+    const step = (label, from, end, sign) => h('button', { type: 'button', 'aria-label': label, disabled: !fits(list, from, end, g), onclick: to(from, end) }, sign);
+    const n = g.to - g.from;
+    const exact = (k) => h('input', { type: 'time', value: g[k], 'aria-label': k === 'start' ? '開始の時刻' : '終了の時刻', onchange: (e) => {
+      const m = (t) => +t.slice(0, 2) * 60 + +t.slice(3), v = e.target.value;
+      if (!v) return;
+      const from = k === 'start' ? m(v) : g.from, raw = k === 'end' ? m(v) : g.to % 1440, end = raw <= from && raw <= 300 ? raw + 1440 : raw;
+      if (fits(list, from, end, g)) return to(from, end)();
+      e.target.value = g[k]; toast('その時刻は、ほかの予定と重なるか、終わりが始まりより前になります。', true);
+    } });
+    return h('div', { class: 'sheet', role: 'group', 'aria-label': '予定の入力', tabindex: -1 }, h('div', {},
+      h('div', { class: 'span' }, h('span', { class: 'sub' }, '始'), step('始まりを30分早く', g.from - 30, g.to - 30 , '−'), h('span', {}, hm(g.start)), step('始まりを30分遅く', g.from + 30, g.to + 30, '＋'),
+        h('span', { class: 'sub' }, '終'), step('終わりを30分早く', g.from, g.to - 30, '−'), h('span', {}, endLabel(g)), step('終わりを30分遅く', g.from, g.to + 30, '＋')),
+      h('div', { class: 'chips', role: 'group', 'aria-label': '長さ' }, [60, 90, 120, 180].map((x) => h('button', { type: 'button', 'aria-pressed': String(n === x), disabled: !fits(list, g.from, g.from + x, g), onclick: to(g.from, g.from + x) }, x / 60 + '時間'))),
+      h('details', { open: g.from % 30 || g.to % 30 ? true : null }, h('summary', {}, '1分単位で決める'), h('div', { class: 'times' }, exact('start'), h('span', {}, '〜'), exact('end'))),
+      h('p', { class: 'label' }, '分野'), h('div', { class: 'chips', role: 'group', 'aria-label': '分野' }, S.fields.map((f) => h('button', { type: 'button', 'aria-pressed': String(g.field === f), onclick: () => { g.field = f; redraw(); } }, f))),
+      h('label', { for: 'goal', style: 'margin-block-start:16px' }, '目標　例：第38回午前の電気を解き直す'), h('textarea', { id: 'goal', maxlength: 200, value: g.goal, oninput: (e) => { g.goal = e.target.value; } }),
+      h('div', { class: 'row between', style: 'margin-block-start:12px' }, h('button', { type: 'button', class: 'text', onclick: () => { edits[d.date].splice(edits[d.date].indexOf(g), 1); closeItem(); } }, 'この予定を消す'), h('button', { type: 'button', class: 'main', onclick: closeItem }, '決定'))));
+  }
 }
 
 async function sendFiles(date, input, state) {
@@ -564,7 +652,7 @@ async function sendFiles(date, input, state) {
     toast(`${sent}個アップしました。`);
   } catch (e) { toast((sent ? `${sent}個は送れました。` : '') + e.message, true); }
   delete sending[date];
-  if (TOKEN) student();
+  if (TOKEN && view !== 'plan') student(); // 目標を書いている最中の画面は描き直さない
 }
 const uuid = () => crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 const base64 = (blob) => new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = () => ng(new Error('ファイルを読めませんでした。')); r.readAsDataURL(blob); });
