@@ -143,6 +143,7 @@ const $app = document.getElementById('app'), $dlg = document.getElementById('dlg
 let KEY = '', TOKEN = '', S = null, showAhead = false, toastTimer;
 const edits = {};     // 書きかけの予定（日付ごと）
 const reviews = {};   // 書きかけの報告（日付ごと）
+let stale = false, offline = false; // 端末に残した前回の内容を出している間。最新が届くまで入力させない
 const sending = {};   // 成果物を送っている最中の日
 const reopened = {};  // 提出済みを直している日
 let view = history.state?.view === 'past' ? 'past' : 'today'; // 学生画面で開いている側
@@ -206,11 +207,16 @@ async function busy(btn, label, fn) {
 }
 function remember(t) {
   TOKEN = t;
-  try { t ? localStorage.setItem('wsl:' + KEY, t) : localStorage.removeItem('wsl:' + KEY); } catch (e) { /* 保存できない端末では毎回入力 */ }
+  put('wsl:', t);
+  if (!t) { put('wsl-home:', ''); put('wsl-role:', ''); }
 }
+/** この専用URLの分だけ端末に残す。保存できない端末では毎回入力・毎回読み込みになるだけ */
+function put(k, v) { try { v ? localStorage.setItem(k + KEY, v) : localStorage.removeItem(k + KEY); } catch (e) { /* なし */ } }
+function got(k) { try { return localStorage.getItem(k + KEY) || ''; } catch (e) { return ''; } }
 
 // ── ログイン ──
 function login() {
+  stale = false;
   const err = h('p', { class: 'red', id: 'pin-err', role: 'alert', hidden: true });
   const pin = h('input', { id: 'pin', name: 'pin', type: 'password', inputmode: 'numeric', autocomplete: 'current-password', maxlength: 4, required: true, enterkeyhint: 'done', 'aria-describedby': 'pin-err' });
   const btn = h('button', { class: 'main', type: 'submit' }, '開く');
@@ -224,12 +230,38 @@ function login() {
   }, h('h1', {}, '冬休み学習記録'), h('div', {}, h('label', { for: 'pin' }, '暗証番号（4けた）'), pin), err, btn));
 }
 async function start() {
-  // どちらの画面かはサーバーが決める。学生が教員用の操作を呼んでも拒否される
-  try { S = await call('home'); const back = restore(); student(); if (back) toast('書きかけの内容を戻しました。まだ保存・提出はしていません。'); }
-  catch (e) {
-    if (e.code !== 'forbidden') throw e;
-    S = await call('overview'); teacher(true);
+  // どちらの画面かはサーバーが決める（wsl-role は問い合わせを1回減らす目印だけ。学生が教員用の操作を呼んでも拒否される）
+  if (got('wsl-role:') !== 'teacher') {
+    showLast();
+    try { fresh(await call('home')); return; }
+    catch (e) {
+      if (e.code !== 'forbidden') { if (stale && TOKEN) { offline = true; return student(); } throw e; }
+      put('wsl-role:', 'teacher');
+    }
   }
+  S = await call('overview'); teacher(true); // 全員の記録と暗証番号を含むので、教員の内容は端末に残さない
+}
+/** 前回の内容があれば、通信を待たずに出す */
+function showLast() {
+  try { S = asOf(JSON.parse(got('wsl-home:')), jstToday()); } catch (e) { return; }
+  stale = true; restore(); student();
+}
+function fresh(data) {
+  S = data; stale = false;
+  for (const box of [edits, reviews, reopened]) for (const k in box) delete box[k]; // 前回の内容から作った入力欄を捨て、最新に合わせて作り直す
+  const back = restore();
+  student();
+  if (back) toast('書きかけの内容を戻しました。まだ保存・提出はしていません。');
+}
+const jstToday = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+/** 前回の内容を今日の日付で見直す。Code.gs の daysOf_ と同じ決め方 */
+function asOf(home, today) {
+  return { ...home, today, days: home.days.map((d) => {
+    const has = d.goals.length > 0, yesterday = nextDay(d.date) === today;
+    const status = has ? (d.reviewedAt ? 'done' : d.date >= today ? 'planned' : yesterday ? 'waiting' : 'overdue')
+      : d.status === 'rest' ? 'rest' : d.date > today ? 'future' : d.date === today ? 'none' : 'missing';
+    return { ...d, status, reviewable: has && d.date < today && (!d.reviewedAt || yesterday) };
+  }) };
 }
 
 // ── 共通の部品 ──
@@ -332,7 +364,16 @@ function restore() {
 }
 for (const type of ['input', 'change']) $app.addEventListener(type, keep);
 function student() {
-  keep();
+  if (!stale) { keep(); put('wsl-home:', JSON.stringify(S)); }
+  drawStudent();
+  if (!stale) return;
+  $app.querySelector('.tabs').append(h('span', { class: offline ? 'sub red' : 'sub', role: 'status', style: 'margin-inline-start:auto;align-self:center' }, offline ? '更新できませんでした' : '更新中'),
+    ...(offline ? [h('button', { type: 'button', onclick: () => location.reload() }, '再読み込み')] : []));
+  if (view === 'past') return; // 見るだけの画面はそのまま使える
+  $app.querySelectorAll('.main').forEach((b) => { b.disabled = true; });
+  [...$app.children].forEach((x) => { if (!x.matches('.tabs')) x.inert = true; });
+}
+function drawStudent() {
   $app.className = 'wrap';
   if (view === 'past') return pastPage();
   const today = S.days.find((d) => d.date === S.today);
@@ -615,8 +656,7 @@ async function copy(text, near) {
 // 開きっぱなしで日付が変わったら読み直す（書きかけの内容は edits / reviews に残っている）
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden || !TOKEN || !S || !S.days) return;
-  const jst = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
-  if (jst === S.today) return;
+  if (jstToday() === S.today) return;
   try {
     S = await call('home');
     rollOver();
@@ -629,7 +669,7 @@ addEventListener('hashchange', () => location.reload());
 (async () => {
   KEY = new URLSearchParams(location.hash.slice(1)).get('k') || '';
   if (!KEY) return show(h('p', {}, '配られた専用URLを開いてください'));
-  try { TOKEN = localStorage.getItem('wsl:' + KEY) || ''; } catch (e) { /* なし */ }
+  TOKEN = got('wsl:');
   if (!TOKEN) return login();
   try { await start(); } catch (e) { if (TOKEN) show(h('p', { class: 'red' }, e.message)); }
 })();
