@@ -80,6 +80,7 @@ a{color:inherit;text-underline-offset:4px}
 .log .t{display:block;white-space:nowrap;color:var(--sub)}
 
 /* 学生：今日／これまで の切り替えと、これまでの状況 */
+.guide{margin:16px 0 0;padding-inline-start:24px} .guide li+li{margin-block-start:4px}
 .tabs{display:flex;gap:24px;margin-block-end:24px;border-block-end:1px solid var(--line)}
 .tabs button{padding:8px 0;border-radius:0;background:none;color:var(--sub)} .tabs button:hover{color:var(--ink)}
 .tabs [aria-current]{color:var(--ink);font-weight:700;box-shadow:inset 0 -3px var(--ink)}
@@ -142,6 +143,7 @@ const $app = document.getElementById('app'), $dlg = document.getElementById('dlg
 let KEY = '', TOKEN = '', S = null, showAhead = false, toastTimer;
 const edits = {};     // 書きかけの予定（日付ごと）
 const reviews = {};   // 書きかけの報告（日付ごと）
+const sending = {};   // 成果物を送っている最中の日
 const reopened = {};  // 提出済みを直している日
 let view = history.state?.view === 'past' ? 'past' : 'today'; // 学生画面で開いている側
 let boardDay = ''; // 教員画面の時間割に出している日
@@ -162,6 +164,7 @@ function h(tag, props, ...kids) {
 const show = (...kids) => $app.replaceChildren(...kids.flat().filter(Boolean));
 const wd = (d) => '日月火水木金土'[new Date(d + 'T00:00:00Z').getUTCDay()];
 const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}（${wd(d)}）`;
+const nextDay = (d) => new Date(Date.parse(d + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
 const hrs = (m) => (Math.round(m / 6) / 10) + '時間';
 const hm = (t) => t.replace(/^0/, '');
 const endLabel = (g) => (g.to > 1440 ? '翌' : '') + hm(g.end);
@@ -218,11 +221,11 @@ function login() {
       catch (x) { err.textContent = x.message; err.hidden = false; pin.value = ''; pin.focus(); }
       finally { btn.disabled = false; }
     },
-  }, h('h1', {}, '冬休み学習記録'), h('div', {}, h('label', { for: 'pin' }, '暗証番号（4けた）'), pin), err, btn));
+  }, h('h1', {}, '冬休み学習記録'), h('div', {}, h('label', { for: 'pin' }, '暗証番号（4けた）'), pin), err, btn, h('p', { class: 'sub' }, '暗証番号を忘れたら、先生に聞いてください')));
 }
 async function start() {
   // どちらの画面かはサーバーが決める。学生が教員用の操作を呼んでも拒否される
-  try { S = await call('home'); student(); }
+  try { S = await call('home'); const back = restore(); student(); if (back) toast('書きかけの内容を戻しました。まだ保存・提出はしていません。'); }
   catch (e) {
     if (e.code !== 'forbidden') throw e;
     S = await call('overview'); teacher(true);
@@ -304,7 +307,32 @@ const logList = (days, open) => h('ul', { class: 'log' }, days.map((d) => h('li'
   h('span', {}, md(d.date)), timesText(d), h('span', {}, d.rate != null ? pct(d.rate) : statusText(d))))));
 
 // ── 学生 ──
+/** 書きかけを端末に残す（読み直しや、カメラから戻ったときに消えないように）。base は書き始めたときの保存状態 */
+const filled = (list) => list.filter((g) => g.start || g.end || g.field || g.goal);
+const reviewOf = (d) => ({ rates: Object.fromEntries(d.goals.filter((g) => g.rate != null).map((g) => [g.id, g.rate])), note: d.note });
+const same = (a, b) => JSON.stringify([Object.entries(a.rates).sort(), a.note]) === JSON.stringify([Object.entries(b.rates).sort(), b.note]);
+function keep() {
+  if (!S?.days) return;
+  const day = (date) => S.days.find((d) => d.date === date), out = { edits: {}, reviews: {} };
+  for (const [date, list] of Object.entries(edits)) if (day(date) && filled(list).length) out.edits[date] = { base: day(date).plannedAt, list };
+  for (const [date, v] of Object.entries(reviews)) if (day(date) && !same(v, reviewOf(day(date)))) out.reviews[date] = { base: day(date).reviewedAt, v };
+  try { Object.keys(out.edits).length || Object.keys(out.reviews).length ? localStorage.setItem('wsl-draft:' + KEY, JSON.stringify(out)) : localStorage.removeItem('wsl-draft:' + KEY); } catch (e) { /* 保存できない端末では残らない */ }
+}
+/** 残した書きかけを戻す。別の端末で保存し直されていたら、古い書きかけは捨てる */
+function restore() {
+  let saved, n = 0;
+  try { saved = JSON.parse(localStorage.getItem('wsl-draft:' + KEY)); } catch (e) { /* なし */ }
+  if (!saved) return false;
+  for (const d of S.days) {
+    const e = saved.edits?.[d.date], v = saved.reviews?.[d.date];
+    if (e && e.base === d.plannedAt) { edits[d.date] = e.list; if (d.date >= S.today) n++; }
+    if (v && v.base === d.reviewedAt && d.reviewable) { reviews[d.date] = v.v; if (d.status === 'done') reopened[d.date] = true; n++; }
+  }
+  return rollOver() || n > 0;
+}
+for (const type of ['input', 'change']) $app.addEventListener(type, keep);
 function student() {
+  keep();
   $app.className = 'wrap';
   if (view === 'past') return pastPage();
   const today = S.days.find((d) => d.date === S.today);
@@ -312,10 +340,12 @@ function student() {
   const fixable = S.days.find((d) => d.reviewable && d.status === 'done' && !reopened[d.date]);
   show(tabs(),
     h('div', { class: 'row between' }, h('h1', {}, md(S.today)), h('span', { class: 'sub' }, S.name)),
+    !S.days.some((d) => d.status === 'done') && h('ol', { class: 'guide' }, h('li', {}, '毎日、その日の目標を入れる（当日のうちは直せます）'), h('li', {}, '翌日、どこまでできたかと成果物（ノートなどの写真かPDF）を報告する')),
     open.map(reviewCard),
     fixable && h('div', { class: 'row between', style: 'margin-block-start:16px;flex-wrap:nowrap' }, h('p', { class: 'sub' }, `${md(fixable.date)}の報告は提出済み`),
       h('button', { type: 'button', class: 'text', onclick: () => { reopened[fixable.date] = true; student(); } }, '直す')),
-    today ? planCard(today) : h('section', { class: 'sec' }, h('p', {}, S.today < S.start ? `記録は${md(S.start)}から` : '記録の期間は終わりました')),
+    today ? planCard(today) : h('section', { class: 'sec' }, h('p', {}, S.today < S.start ? `記録は${md(S.start)}から。目標は今から入れられます` : open.length ? '目標の入力は終わりました。まだの報告は、上から出せます' : '記録の期間は終わりました')),
+    S.today === S.end && h('p', { style: 'margin-block-start:16px' }, `今日が最終日です。今日の分の報告は、明日 ${md(nextDay(S.today))}に出してください`),
     aheadCard(S.days.filter((d) => d.date > S.today)));
 }
 function tabs() {
@@ -354,11 +384,12 @@ function pastPage() {
     ]);
 }
 
+const SENDING = '成果物を送り終わるまでお待ちください';
 function reviewCard(d) {
-  const r = reviews[d.date] ||= { rates: Object.fromEntries(d.goals.filter((g) => g.rate != null).map((g) => [g.id, g.rate])), note: d.note };
+  const r = reviews[d.date] ||= reviewOf(d);
   const isYesterday = d.status !== 'overdue';
   const id = 'rv' + d.date;
-  const state = h('p', { class: 'sub', role: 'status' });
+  const state = h('p', { class: 'sub', role: 'status' }, sending[d.date] && '送っています…');
   const files = h('ul', { class: 'files' }, d.files.map((f) => h('li', {}, h('span', {}, f.name),
     h('button', { type: 'button', class: 'text', 'aria-label': f.name + 'を消す', onclick: (e) => {
       if (confirm(`「${f.name}」を消しますか？`)) busy(e.target, '消しています…', async () => { S = await call('removeFile', { id: f.id }); student(); });
@@ -366,6 +397,9 @@ function reviewCard(d) {
   return h('form', {
     class: 'sec stack', 'aria-labelledby': id, onsubmit: (e) => {
       e.preventDefault();
+      if (sending[d.date]) return;
+      const ask = [!d.files.length && '成果物がまだありません。', !isYesterday && '提出したあとは、直すことも成果物を足すこともできません。'].filter(Boolean);
+      if (ask.length && !confirm(ask.join('\n') + '\nこのまま提出しますか？')) return;
       busy(e.submitter || e.target.querySelector('.main'), '提出しています…', async () => {
         S = await call('saveReview', { date: d.date, rates: r.rates, note: r.note });
         delete reviews[d.date]; delete reopened[d.date];
@@ -377,9 +411,9 @@ function reviewCard(d) {
   planList(d.goals.map((g) => ({ ...g, rate: null })), (g) => h('fieldset', { class: 'ask' }, h('legend', { style: 'position:absolute;clip-path:inset(50%)' }, `「${g.goal}」の到達率`),
     h('div', { class: 'scale' }, S.rates.map((v) => h('label', {}, h('input', { type: 'radio', name: 'r' + g.id, value: v, required: true, checked: r.rates[g.id] === v, onchange: () => { r.rates[g.id] = v; } }), h('span', {}, pct(v))))))),
   h('div', { class: 'stack' }, h('p', { class: 'label' }, '成果物'),
-    files, h('label', { class: 'pick' }, '写真かPDFを選ぶ', h('input', { type: 'file', multiple: true, accept: 'image/*,application/pdf', 'aria-label': '成果物の写真・PDFを選ぶ', onchange: (e) => sendFiles(d.date, e.target, state) })), state),
+    files, h('label', { class: 'pick' }, '写真かPDFを選ぶ', h('input', { type: 'file', multiple: true, accept: 'image/*,application/pdf', 'aria-label': '成果物の写真・PDFを選ぶ', disabled: !!sending[d.date], onchange: (e) => sendFiles(d.date, e.target, state) })), state),
   h('div', {}, h('label', { for: id + 'n' }, 'ひとこと（任意）'), h('textarea', { id: id + 'n', maxlength: 500, value: r.note, oninput: (e) => { r.note = e.target.value; } })),
-  h('button', { class: 'main', type: 'submit', style: 'width:100%' }, '報告を提出'));
+  h('button', { class: 'main', type: 'submit', style: 'width:100%', 'data-send': d.date, disabled: !!sending[d.date] }, sending[d.date] ? SENDING : '報告を提出'));
 }
 
 function planCard(d) {
@@ -465,7 +499,7 @@ function planForm(d) {
   }),
   edit.length < 10 && h('button', { type: 'button', onclick: () => { edit.push({ start: edit.at(-1).end, end: '', field: '', goal: '' }); redraw(`g${d.date}${edit.length - 1}s`); } }, '予定を足す'),
   h('div', { class: 'row' }, h('button', { class: 'main', type: 'submit', style: isToday ? 'flex:1' : 'flex:1 0 100%' }, '予定を保存'),
-    d.status === 'none' || d.status === 'future' ? h('button', { type: 'button', onclick: (e) => busy(e.target, '保存しています…', async () => { S = await call('setRest', { date: d.date, rest: true }); clear(); student(); }) }, isToday ? '今日は休み' : '休みにする') : null,
+    d.status === 'none' || d.status === 'future' ? h('button', { type: 'button', onclick: (e) => { if (!filled(edit).length || confirm('入力した目標は消えます。休みにしますか？')) busy(e.target, '保存しています…', async () => { S = await call('setRest', { date: d.date, rest: true }); clear(); student(); }); } }, isToday ? '今日は休み' : '休みにする') : null,
     d.status !== 'none' && h('button', { type: 'button', onclick: () => { clear(); student(); } }, 'やめる')),
   d.status === 'rest' && h('button', { type: 'button', class: 'text', onclick: (e) => busy(e.target, '戻しています', async () => { S = await call('setRest', { date: d.date, rest: false }); clear(); student(); }) }, '休みを取り消す'),
   has && h('button', { type: 'button', class: 'text', onclick: (e) => { if (confirm(`${day}の予定をすべて消しますか？`)) busy(e.target, '消しています', async () => { S = await call('savePlan', { date: d.date, goals: [] }); clear(); student(); }); } }, `${day}の予定をすべて消す`));
@@ -473,7 +507,10 @@ function planForm(d) {
 
 async function sendFiles(date, input, state) {
   const list = [...input.files];
-  input.disabled = true;
+  if (!list.length) return;
+  input.disabled = true; sending[date] = true;
+  const btn = $app.querySelector(`[data-send="${date}"]`);
+  if (btn) { btn.disabled = true; btn.textContent = SENDING; }
   let sent = 0;
   try {
     for (const f of list) {
@@ -485,6 +522,7 @@ async function sendFiles(date, input, state) {
     }
     toast(`${sent}個アップしました。`);
   } catch (e) { toast((sent ? `${sent}個は送れました。` : '') + e.message, true); }
+  delete sending[date];
   if (TOKEN) student();
 }
 const uuid = () => crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
